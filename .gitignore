@@ -1,0 +1,35 @@
+# Android / Gradle
+*.iml
+.gradle/
+.kotlin/
+/local.properties
+/.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# App build outputs
+app/build/
+
+# Signing material — never commit keystores or secrets
+*.jks
+*.keystore
+keystore.properties
+secrets.properties
+
+# Supabase local state (CLI)
+supabase/.branches/
+supabase/.temp/
+supabase/.env
+
+
+local.properties
+.env
+.env.*
+.gradle/
+build/
+**/build/
+*.jks
+*.keystore

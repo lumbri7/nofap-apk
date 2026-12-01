@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Momentum" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#080C12</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#55E6BD</item>
+    </style>
+
+    <style name="Theme.Momentum.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#080C12</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_mark</item>
+        <item name="postSplashScreenTheme">@style/Theme.Momentum</item>
+    </style>
+</resources>

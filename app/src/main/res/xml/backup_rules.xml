@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Auth tokens are Keystore-encrypted and device-bound; never copy them off-device. -->
+    <exclude domain="sharedpref" path="momentum_auth.xml" />
+    <!-- Offline history contains private notes and is intentionally not backed up. -->
+    <exclude domain="sharedpref" path="momentum_offline_cache.xml" />
+</full-backup-content>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <!-- Tokens are device-bound, and private notes should not leave this device silently. -->
+        <exclude domain="sharedpref" path="momentum_auth.xml" />
+        <exclude domain="sharedpref" path="momentum_offline_cache.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="momentum_auth.xml" />
+        <exclude domain="sharedpref" path="momentum_offline_cache.xml" />
+    </device-transfer>
+</data-extraction-rules>
