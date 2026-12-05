@@ -3,6 +3,7 @@ package com.momentum.app.feature.app
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.momentum.app.BuildConfig
 import com.momentum.app.core.common.AppError
 import com.momentum.app.core.common.ErrorKind
 import com.momentum.app.core.common.Outcome
@@ -11,13 +12,17 @@ import com.momentum.app.di.AppContainer
 import com.momentum.app.domain.model.AppSettings
 import com.momentum.app.domain.model.AuthUser
 import com.momentum.app.domain.model.DemoScenario
+import com.momentum.app.domain.model.MilestonePreview
+import com.momentum.app.domain.model.MilestoneUnlock
 import com.momentum.app.domain.model.RelapseEvent
 import com.momentum.app.domain.model.StreakAttempt
 import com.momentum.app.domain.model.StreakHistory
 import com.momentum.app.domain.model.UserProfile
-import com.momentum.app.domain.usecase.AchievementEngine
+import com.momentum.app.domain.usecase.MilestoneEngine
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,12 +43,12 @@ data class AppUiState(
     val settings: AppSettings = AppSettings.Default,
     val profile: UserProfile? = null,
     val history: StreakHistory = StreakHistory(),
+    val milestoneUnlocks: List<MilestoneUnlock> = emptyList(),
     val isDemo: Boolean = false,
     val cloudConfigured: Boolean = false,
     val timeSync: TimeSyncState = TimeSyncState(),
     val syncingTime: Boolean = false,
     val dataError: String? = null,
-    val initialLoadFailed: Boolean = false,
     val passwordRecovery: Boolean = false,
     val lastRelapseAttemptId: String? = null,
 ) {
@@ -72,6 +77,8 @@ class AppViewModel(
 
     private var bootstrapped = false
     private var authenticatedUser: AuthUser? = null
+    private var milestoneSyncJob: Job? = null
+    private var milestoneSyncFailedAt: Instant? = null
 
     init {
         viewModelScope.launch {
@@ -86,7 +93,7 @@ class AppViewModel(
 
     suspend fun bootstrap(showLoading: Boolean) {
         if (showLoading) {
-            _state.update { it.copy(phase = AppPhase.LOADING, initialLoadFailed = false) }
+            _state.update { it.copy(phase = AppPhase.LOADING) }
         }
         _state.update {
             it.copy(
@@ -95,7 +102,13 @@ class AppViewModel(
             )
         }
 
-        val user = runCatching { container.authRepository.restoreSession() }.getOrNull()
+        val user = try {
+            container.authRepository.restoreSession()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            null
+        }
         authenticatedUser = user
         if (user == null) {
             _state.update {
@@ -103,6 +116,7 @@ class AppViewModel(
                     phase = AppPhase.SIGNED_OUT,
                     profile = null,
                     history = StreakHistory(),
+                    milestoneUnlocks = emptyList(),
                     isDemo = container.isDemo,
                     timeSync = container.timeProvider.currentState(),
                 )
@@ -116,13 +130,15 @@ class AppViewModel(
             is Outcome.Success -> profileResult.value
             is Outcome.Failure -> {
                 if (profileResult.error.kind == ErrorKind.Unauthorized) {
-                    runCatching { container.authRepository.signOut() }
+                    resetMilestoneSync()
+                    container.authRepository.signOut()
                     authenticatedUser = null
                     _state.update {
                         it.copy(
                             phase = AppPhase.SIGNED_OUT,
                             profile = null,
                             history = StreakHistory(),
+                            milestoneUnlocks = emptyList(),
                             dataError = profileResult.error.message,
                         )
                     }
@@ -140,6 +156,7 @@ class AppViewModel(
                     phase = AppPhase.ONBOARDING,
                     profile = profile,
                     history = StreakHistory(),
+                    milestoneUnlocks = emptyList(),
                     timeSync = container.timeProvider.currentState(),
                 )
             }
@@ -160,18 +177,88 @@ class AppViewModel(
         } else {
             AppPhase.READY
         }
+        val milestoneUnlocks = reconcileMilestoneUnlocks(history, container.now())
         _state.update {
             it.copy(
                 phase = phase,
                 profile = profile,
                 history = history,
+                milestoneUnlocks = milestoneUnlocks,
                 isDemo = container.isDemo,
                 cloudConfigured = container.isCloudConfigured,
                 timeSync = container.timeProvider.currentState(),
-                initialLoadFailed = false,
             )
         }
         bootstrapped = true
+    }
+
+    /**
+     * Loads persisted unlocks and backfills any rank reached by existing chapters. This single
+     * reconciliation path covers app open, foreground, restart, login, and cloud restore.
+     */
+    private suspend fun reconcileMilestoneUnlocks(
+        history: StreakHistory,
+        now: Instant,
+    ): List<MilestoneUnlock> {
+        if (history.attempts.isEmpty()) return emptyList()
+        val loaded = container.milestoneRepository.getUnlocks().getOrNull().orEmpty()
+        val missing = MilestoneEngine.missingUnlocks(history, now, loaded)
+        if (missing.isEmpty()) return loaded
+        return when (container.milestoneRepository.recordUnlocks(missing)) {
+            is Outcome.Success -> mergeUnlocks(loaded, missing)
+            is Outcome.Failure -> loaded
+        }
+    }
+
+    /**
+     * Called from the live timer host. It records newly reached ranks while the app is open without
+     * issuing a network write on every tick: the missing set is empty after the first success, and a
+     * failure is retried at most every 30 seconds.
+     */
+    fun ensureMilestonesRecorded(now: Instant) {
+        if (milestoneSyncJob?.isActive == true) return
+        val snapshot = _state.value
+        if (snapshot.history.attempts.isEmpty()) return
+        val missing = MilestoneEngine.missingUnlocks(
+            history = snapshot.history,
+            now = now,
+            persistedUnlocks = snapshot.milestoneUnlocks,
+        )
+        if (missing.isEmpty()) return
+        val failedAt = milestoneSyncFailedAt
+        if (failedAt != null && now.isBefore(failedAt.plusSeconds(30))) return
+        milestoneSyncJob = viewModelScope.launch {
+            when (container.milestoneRepository.recordUnlocks(missing)) {
+                is Outcome.Success -> {
+                    milestoneSyncFailedAt = null
+                    _state.update { current ->
+                        current.copy(
+                            milestoneUnlocks = mergeUnlocks(current.milestoneUnlocks, missing),
+                        )
+                    }
+                }
+
+                is Outcome.Failure -> {
+                    // Derived rank UI stays correct offline; retry when the app is next foregrounded
+                    // or after the cooldown while the timer is still visible.
+                    milestoneSyncFailedAt = now
+                }
+            }
+        }
+    }
+
+    private fun mergeUnlocks(
+        existing: List<MilestoneUnlock>,
+        added: List<MilestoneUnlock>,
+    ): List<MilestoneUnlock> = (existing + added)
+        .distinctBy { it.key }
+        .sortedBy { it.unlockedAt }
+
+    /** Prevents an in-flight cloud write from leaking unlocks into a different session or demo. */
+    private fun resetMilestoneSync() {
+        milestoneSyncJob?.cancel()
+        milestoneSyncJob = null
+        milestoneSyncFailedAt = null
     }
 
     /** Called after a successful sign-in or sign-up. */
@@ -209,22 +296,31 @@ class AppViewModel(
     }
 
     fun enterDemo(scenario: DemoScenario) {
+        resetMilestoneSync()
         if (!container.enterDemo(scenario)) return
         viewModelScope.launch {
             _state.update { it.copy(phase = AppPhase.LOADING, isDemo = true) }
             container.timeProvider.synchronize()
             val history = container.streakRepository.getHistory().getOrNull() ?: StreakHistory()
             val now = container.now()
-            // Seeded demo history is treated as already celebrated; new milestones still celebrate.
-            val keys = AchievementEngine.winKeys(history, now)
+            // Seeded demo history is treated as already celebrated; ranks earned after entry still
+            // celebrate normally.
+            val keys = MilestoneEngine.winKeys(history, now)
             if (keys.isNotEmpty()) container.settingsRepository.markCelebrationsSeen(keys)
             bootstrap(showLoading = false)
         }
     }
 
+    /** Debug-only: jump the demo world to a specific rank threshold. Never available in release. */
+    fun enterMilestonePreview(preview: MilestonePreview) {
+        if (!BuildConfig.DEBUG || !container.isDemo) return
+        enterDemo(DemoScenario.preview(preview))
+    }
+
     fun exitDemo(onDone: () -> Unit = {}) {
+        resetMilestoneSync()
         viewModelScope.launch {
-            runCatching { container.authRepository.signOut() }
+            container.authRepository.signOut()
             container.exitDemo()
             container.timeProvider.reset()
             authenticatedUser = null
@@ -233,6 +329,7 @@ class AppViewModel(
                     phase = AppPhase.SIGNED_OUT,
                     profile = null,
                     history = StreakHistory(),
+                    milestoneUnlocks = emptyList(),
                     isDemo = false,
                     timeSync = container.timeProvider.currentState(),
                     dataError = null,
@@ -247,8 +344,12 @@ class AppViewModel(
             exitDemo(onDone)
             return
         }
+        resetMilestoneSync()
         viewModelScope.launch {
+            val userId = authenticatedUser?.id
             container.authRepository.signOut()
+            // Remove the unencrypted offline copy when the user explicitly signs out.
+            userId?.let(container.localCache::clear)
             container.timeProvider.reset()
             authenticatedUser = null
             _state.update {
@@ -256,6 +357,7 @@ class AppViewModel(
                     phase = AppPhase.SIGNED_OUT,
                     profile = null,
                     history = StreakHistory(),
+                    milestoneUnlocks = emptyList(),
                     dataError = null,
                     timeSync = container.timeProvider.currentState(),
                 )
@@ -265,6 +367,7 @@ class AppViewModel(
     }
 
     fun deleteAccount(onResult: (Outcome<Unit>) -> Unit) {
+        resetMilestoneSync()
         viewModelScope.launch {
             if (!container.isCloudConfigured) {
                 onResult(
@@ -277,14 +380,19 @@ class AppViewModel(
                 )
                 return@launch
             }
+            val userId = authenticatedUser?.id
             val result = container.authRepository.deleteAccount()
             if (result is Outcome.Success) {
+                // The account is gone; remove any offline copy left on this device.
+                userId?.let(container.localCache::clear)
+                authenticatedUser = null
                 container.timeProvider.reset()
                 _state.update {
                     it.copy(
                         phase = AppPhase.SIGNED_OUT,
                         profile = null,
                         history = StreakHistory(),
+                        milestoneUnlocks = emptyList(),
                         dataError = null,
                     )
                 }

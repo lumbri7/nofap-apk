@@ -14,8 +14,10 @@ import io.github.jan.supabase.auth.handleDeeplinks
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.status.SessionStatus
 import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.functions.functions
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,8 +68,22 @@ class SupabaseAuthRepository(
         )
     }
 
-    override suspend fun signOut(): Outcome<Unit> = cloudCall {
-        supabase.auth.signOut()
+    override suspend fun signOut(): Outcome<Unit> {
+        if (client == null || !config.isConfigured) {
+            return Outcome.Failure(AppError.cloudNotConfigured())
+        }
+        return try {
+            supabase.auth.signOut()
+            Outcome.Success(Unit)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            // An explicit sign-out must be final even if revoking the server session fails
+            // offline. supabase-kt otherwise rethrows without removing the stored session,
+            // which would restore the same account on the next launch.
+            runCatching { supabase.auth.clearSession() }
+            Outcome.Failure(SupabaseErrorMapper.map(error))
+        }
     }
 
     override suspend fun sendPasswordReset(email: String): Outcome<Unit> = cloudCall {
@@ -81,7 +97,6 @@ class SupabaseAuthRepository(
         supabase.auth.updateUser {
             this.password = password
         }
-        Unit
     }
 
     override suspend fun deleteAccount(): Outcome<Unit> {
@@ -97,22 +112,34 @@ class SupabaseAuthRepository(
                     )
                 )
             }
-            // The server has removed the account. Purge the local session as well.
-            runCatching { supabase.auth.signOut() }
+            // The server has removed the account, so there is no session left to revoke.
+            // Clearing locally avoids a pointless network call that can fail after deletion.
+            runCatching { supabase.auth.clearSession() }
             Outcome.Success(Unit)
-        } catch (error: Throwable) {
-            val mapped = SupabaseErrorMapper.map(error)
-            if (mapped.kind == ErrorKind.Unknown || error.message?.contains("404") == true) {
-                Outcome.Failure(
-                    AppError(
-                        ErrorKind.Unavailable,
-                        "Account deletion isn’t available yet. Deploy the delete-account edge function first.",
-                        error,
-                    )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: RestException) {
+            val failure = when (error.statusCode) {
+                401 -> AppError.unauthorized()
+                404 -> AppError(
+                    ErrorKind.Unavailable,
+                    "Account deletion isn’t available yet. Deploy the delete-account edge function first.",
+                    error,
                 )
-            } else {
-                Outcome.Failure(mapped)
+                503 -> AppError(
+                    ErrorKind.Unavailable,
+                    "Account deletion isn’t configured on this Supabase project.",
+                    error,
+                )
+                else -> AppError(
+                    ErrorKind.Unavailable,
+                    "The account couldn’t be deleted. Please try again or contact support.",
+                    error,
+                )
             }
+            Outcome.Failure(failure)
+        } catch (error: Throwable) {
+            Outcome.Failure(SupabaseErrorMapper.map(error))
         }
     }
 
@@ -145,6 +172,8 @@ class SupabaseAuthRepository(
         if (client == null || !config.isConfigured) return Outcome.Failure(AppError.cloudNotConfigured())
         return try {
             Outcome.Success(block())
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Outcome.Failure(SupabaseErrorMapper.map(error))
         }

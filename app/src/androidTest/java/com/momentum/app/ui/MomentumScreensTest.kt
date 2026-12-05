@@ -1,9 +1,12 @@
 package com.momentum.app.ui
 
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollToNode
 import com.momentum.app.core.design.LiveStreakTimer
 import com.momentum.app.core.design.MomentumTheme
 import com.momentum.app.core.time.TimeSource
@@ -122,7 +125,7 @@ class MomentumScreensTest {
     }
 
     @Test
-    fun achievementsShowEarnedCountForAnActiveChapter() {
+    fun achievementsShowTheCurrentRankAndTheTenRankProgression() {
         val history = StreakHistory(
             attempts = listOf(
                 StreakAttempt(
@@ -144,7 +147,51 @@ class MomentumScreensTest {
         }
 
         compose.onNodeWithTag("screen.achievements").assertExists()
-        compose.onNodeWithText("3 of 19").assertExists()
-        compose.onNodeWithText("First Light").assertExists()
+        compose.onNodeWithTag("achievements.summary").assertTextEquals("2 of 10")
+        compose.onNodeWithTag("achievements.rank-name").assertTextEquals("LEVEL 2")
+        compose.onNodeWithTag("screen.achievements")
+            .performScrollToNode(hasTestTag("achievement.LEVEL_1"))
+        compose.onNodeWithTag("achievement.LEVEL_1").assertExists()
+        compose.onNodeWithTag("screen.achievements")
+            .performScrollToNode(hasTestTag("achievement.CONQUEROR"))
+        compose.onNodeWithTag("achievement.CONQUEROR").assertExists()
+        compose.onNodeWithText("Daily").assertDoesNotExist()
+        compose.onNodeWithText("Monthly").assertDoesNotExist()
+    }
+
+    @Test
+    fun achievementsEmptyStateShowsHonestFirstRankProgress() {
+        compose.setContent {
+            MomentumTheme(AppSettings.Default) {
+                AchievementsScreen(
+                    history = StreakHistory(),
+                    now = now,
+                    zone = ZoneId.of("UTC"),
+                )
+            }
+        }
+
+        compose.onNodeWithTag("achievements.empty").assertExists()
+        compose.onNodeWithTag("achievements.summary").assertTextEquals("0 of 10")
+        compose.onNodeWithTag("screen.achievements")
+            .performScrollToNode(hasTestTag("achievement.LEVEL_1"))
+        compose.onNodeWithTag("achievement.LEVEL_1").assertExists()
+    }
+
+    @Test
+    fun achievementsDebugPreviewPanelIsOnlyShownWhenEnabled() {
+        compose.setContent {
+            MomentumTheme(AppSettings.Default) {
+                AchievementsScreen(
+                    history = StreakHistory(),
+                    now = now,
+                    zone = ZoneId.of("UTC"),
+                    previewEnabled = true,
+                )
+            }
+        }
+
+        compose.onNodeWithTag("achievements.preview-panel").assertExists()
+        compose.onNodeWithTag("achievement.preview.conqueror").assertExists()
     }
 }

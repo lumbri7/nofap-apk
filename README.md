@@ -23,6 +23,7 @@ Built with Kotlin, Jetpack Compose, Material 3 Expressive, MVVM, and a repositor
 - [Testing](#testing)
 - [Known limitations](#known-limitations)
 - [Final implementation report](#final-implementation-report)
+- [Audit report](AUDIT_REPORT.md)
 - [Licenses](#licenses)
 
 ---
@@ -57,17 +58,17 @@ Built with Kotlin, Jetpack Compose, Material 3 Expressive, MVVM, and a repositor
 - A recovery screen that preserves every record and never auto-starts the next chapter.
 - New chapter setup is always a deliberate user action.
 
-### Achievements
+### Ranks and achievements
 
-- 19 original milestones, grouped as:
-  - **Daily:** 1, 2, 3, 7, 10, 14, 21, 30 days.
-  - **Monthly:** 1, 2, 3, 4, 6, 9, 11, 12 months.
-  - **Yearly:** 1, 2, 3 years.
-- Calendar milestones are calculated in the chapter's **original IANA timezone**, so DST changes do not shift the unlock instant.
-- Leap days and month-end dates clamp to the last valid day instead of rolling forward.
-- Original Compose Canvas badge artwork for each milestone.
-- Completed chapters keep their earned milestones forever.
-- One celebration per earned milestone, stored locally so it is not repeated.
+- Exactly ten rank milestones, in one progression:
+  - **LEVEL 1, LEVEL 2, LEVEL 3, LEVEL 4, LEVEL 5:** 1, 3, 7, 15, 21 completed days.
+  - **CROWN, ACE, ACE MASTER, ACE DOMINATOR, CONQUEROR:** 30, 45, 60, 120, 365 completed days.
+- One completed day is exactly **86,400,000 milliseconds** of the active chapter. Ranks never use calendar dates, mutable counters, or an invented LEVEL 0.
+- The live rank, next rank, remaining whole days, and progress are derived from the trusted chapter start on every timer tick, app open, foreground, login, restart, and cloud restore.
+- Ten original Compose Canvas emblems: sprout, flame, shield, mountain, star, three-peak crown, Ace with spade, laurel Ace, crowned lightning Ace, and trophy with laurel and summit.
+- Completed chapters keep their earned ranks forever. A reset starts a new chapter at zero but can earn the same ranks again; unlock rows are unique per chapter and rank.
+- Tiered unlock celebrations respect reduced-motion and haptics settings. The unlock event is persisted, while a local seen-key prevents repeat celebrations.
+- Debug/demo builds expose eleven preview states (no rank plus every rank) without touching production data.
 
 ### Profile and settings
 
@@ -76,14 +77,16 @@ Built with Kotlin, Jetpack Compose, Material 3 Expressive, MVVM, and a repositor
 - 12/24-hour clock, timezone display, timer precision, and haptics.
 - JSON and CSV export through the Storage Access Framework document picker.
 - Privacy screen, sign-out, and server-side account deletion with an unavailable state when the edge function or cloud project is not configured.
-- Four bottom-tab destinations: **Home**, **Journey**, **Milestones**, **Profile**. No bottom navigation on auth, onboarding, setup, relapse, or recovery screens.
+- Four bottom-tab destinations: **Home**, **Journey**, **Ranks**, **Profile**. No bottom navigation on auth, onboarding, setup, relapse, or recovery screens.
 
 ### Offline and failure behavior
 
 - App-private cached profile and history for offline viewing, clearly marked stale.
-- Mutations require a working connection; failures are surfaced, never faked.
+- Mutations require a working connection; failures are surfaced in a snackbar, never faked.
 - Empty/malformed Supabase credentials leave cloud features unavailable without crashing startup.
-- Legacy JWT keys carrying the `service_role` claim are defensively rejected by the app.
+- Legacy JWT keys carrying the `service_role` claim and new-format `sb_secret_...` keys are defensively rejected by the app.
+- Explicit sign-out clears the stored session even when the server cannot be reached, and removes the per-user offline cache.
+- Cache writes are best-effort; a local cache failure cannot turn a successful cloud operation into an error.
 
 ---
 
@@ -121,9 +124,9 @@ app/src/main/java/com/momentum/app/
 │   ├── design/        Theme, tokens, components, timer, badges, branding
 │   └── time/          StreakTimerEngine, trusted time, formatters
 ├── domain/
-│   ├── model/         Profile, attempt, relapse, achievements, settings
-│   ├── repository/    Auth, profile, streak, settings contracts
-│   └── usecase/       Achievement engine, stats, calendar, validation, export
+│   ├── model/         Profile, attempt, relapse, rank milestones, settings
+│   ├── repository/    Auth, profile, streak, milestone, settings contracts
+│   └── usecase/       Milestone engine, stats, calendar, validation, export
 ├── data/
 │   ├── local/         DataStore settings and app-private offline cache
 │   ├── remote/        Supabase client, auth, repositories, encryption, DTOs
@@ -221,7 +224,7 @@ Then rebuild:
 
 > **Only a publishable/anon key belongs in the Android app.** Never put a service-role key in `local.properties`, Gradle properties, `BuildConfig`, source control, or the APK. The service-role key is required only by the deployed edge function, where Supabase injects it at runtime.
 
-The app rejects a legacy JWT publishable key whose payload contains `"role":"service_role"`. That is a safety net, not a substitute for keeping secrets out of the client.
+The app rejects a legacy JWT publishable key whose payload contains `"role":"service_role"` and rejects new-format `sb_secret_...` keys. That is a safety net, not a substitute for keeping secrets out of the client.
 
 ---
 
@@ -247,8 +250,21 @@ Or paste these files into the Supabase SQL editor in order:
 
 1. `supabase/migrations/20261130000100_momentum_schema.sql`
 2. `supabase/migrations/20261130000200_momentum_rpcs.sql`
+3. `supabase/migrations/20261201000100_momentum_audit_hardening.sql`
+4. `supabase/migrations/20261205000100_milestone_unlocks.sql`
 
-The first migration creates tables, indexes, triggers, RLS policies, and grants. The second creates trusted-time and mutation RPCs.
+The first migration creates tables, indexes, triggers, RLS policies, and grants. The second creates trusted-time and mutation RPCs. The third tightens function grants, removes direct-write policies from RPC-only tables, and adds the one-relapse and owner-consistency constraints. The fourth seeds the ten stable rank definitions and adds insert-only, owner-scoped unlock history. **Apply all four.**
+
+If the project already contains `relapse_events` rows, verify that no chapter has more than one reset before adding the unique index:
+
+```sql
+select attempt_id, count(*)
+from public.relapse_events
+group by attempt_id
+having count(*) > 1;
+```
+
+No rows should be returned on a healthy database.
 
 ### 3. Configure Auth
 
@@ -280,8 +296,10 @@ Then rebuild the Android app if you changed credentials. Account deletion now ca
 3. Start a chapter.
 4. Confirm the row in `public.streak_attempts` has the expected UTC instant and IANA timezone.
 5. Record a relapse; confirm `ended_at`, `end_reason = 'RELAPSE'`, and a matching row in `public.relapse_events`.
-6. Sign out and back in; confirm the chapter and history are restored.
-7. Export JSON/CSV from Settings and inspect the downloaded files.
+6. After the first completed day, confirm a row in `public.milestone_unlocks` with `unlocked_at = started_at + interval '1 day'` and `milestone_id = 'LEVEL_1'`. The same `(attempt_id, milestone_id)` pair must never appear twice.
+7. Relapse, start a new chapter, and confirm the old unlock rows remain while the new chapter starts at zero and can earn its own rows.
+8. Sign out and back in; confirm the chapter, unlock history, and current rank are restored.
+9. Export JSON/CSV from Settings and inspect the downloaded files.
 
 ---
 
@@ -294,22 +312,32 @@ Then rebuild the Android app if you changed credentials. Account deletion now ca
 | `public.profiles` | One row per auth user; display name, IANA timezone, onboarding state |
 | `public.streak_attempts` | Immutable start; nullable end; original timezone; end reason |
 | `public.relapse_events` | Timestamped reset with optional note, linked to its attempt |
+| `public.milestone_definitions` | Ten stable rank ids, display names, elapsed-day thresholds, and order |
+| `public.milestone_unlocks` | Permanent unlock history, one row per `(attempt_id, milestone_id)` |
 
 Key constraints and indexes:
 
 - `one_active_streak_per_user` — partial unique index on `(user_id) WHERE ended_at IS NULL`, making duplicate active chapters impossible even under concurrency.
 - `streak_attempts_user_started_idx` — history lookup by user and start time.
-- `relapse_events_user_occurred_idx` and `relapse_events_attempt_idx` — timeline and detail lookups.
-- Check constraints for end-after-start, valid end reasons, note length, display-name length, and non-blank timezones.
-- A trigger creates a profile when an `auth.users` row is inserted, with a defensive client-side fallback.
+- `relapse_events_user_occurred_idx` — timeline lookup by user and occurrence time.
+- `one_relapse_per_attempt` — unique index on `relapse_events(attempt_id)`, so a chapter can never have two reset events.
+- `relapse_events_attempt_owner_fk` — composite foreign key on `(attempt_id, user_id)`, so a reset cannot belong to a different user than its chapter.
+- `milestone_unlocks_attempt_milestone_key` — unique `(attempt_id, milestone_id)`, so retries and multiple devices cannot duplicate an unlock.
+- `milestone_unlocks_attempt_owner_fk` — composite foreign key on `(attempt_id, user_id)`, so an unlock cannot belong to a different user than its chapter.
+- A `BEFORE INSERT` trigger derives `unlocked_at` from the server-owned chapter start and the catalog threshold, validates that the threshold has passed, and rejects owner mismatches. It uses absolute 86,400-second intervals, so DST cannot stretch a rank day.
+- Check constraints for end-after-start, valid end reasons, note length, display-name length, non-blank timezones, stable rank ids, positive thresholds, and unique rank order.
+- A trigger creates a profile when an `auth.users` row is inserted, with a defensive client-side fallback. Trigger helper functions are not executable by client roles.
 
 ### Identity and RLS
 
 - Every row carries `user_id` (or `id` for profiles) tied to `auth.users(id)` with `ON DELETE CASCADE`.
-- RLS is enabled on all three tables.
-- Select/insert/update/delete policies compare ownership to `auth.uid()`; identity is never accepted from a client-supplied user id.
-- Direct writes to `streak_attempts` and `relapse_events` are not granted to `authenticated`; mutations must use the RPCs.
-- Table privileges are explicitly revoked from `anon` and `authenticated` and then narrowed.
+- RLS is enabled on all five tables.
+- Profile policies compare ownership to `auth.uid()` for select, insert, and update (delete is not granted to the client); identity is never accepted from a client-supplied user id. Streak, relapse, and unlock tables expose owner-scoped read policies.
+- Direct writes to `streak_attempts` and `relapse_events` are not granted to `authenticated`, and their write policies are removed; mutations must use the RPCs. Even if a write grant were added accidentally, RLS still refuses or filters the operation.
+- `milestone_unlocks` is **insert-only** for `authenticated`: select and insert are granted, but update and delete are neither granted nor given policies. An earned rank is immutable. The canonical timestamp trigger prevents fabricated thresholds.
+- `milestone_definitions` is select-only for signed-in users and cannot be changed from the client.
+- Table privileges are explicitly revoked from `anon` and `authenticated` and then narrowed. `anon` has no table access.
+- Trigger helper functions are revoked from `public`, `anon`, and `authenticated`; triggers still fire normally.
 
 ### RPCs
 
@@ -323,7 +351,7 @@ All functions are `SECURITY DEFINER` with `set search_path = ''`, use fully qual
 
 `record_relapse` **never creates a new streak**. A new chapter remains an explicit user action.
 
-Execution is revoked from `public` and granted only to `authenticated`.
+Execution is revoked from `public`, `anon`, and `authenticated`, then granted to `authenticated`. The server-side `service_role` retains its Supabase default grant. This matters because Supabase grants `EXECUTE` on new functions to those roles by default; revoking from `public` alone does not remove those explicit grants.
 
 ---
 
@@ -375,7 +403,8 @@ Properties:
 - All data lives in memory and is never sent to Supabase.
 - A persistent banner states that demo data is temporary and cloud sync is unconfigured.
 - No cloud success is fabricated; demo auth operations that imply a server return honest failure.
-- Existing seeded achievements are pre-marked as seen, so only newly earned milestones celebrate.
+- Existing seeded ranks are pre-marked as seen, so only newly earned ranks celebrate.
+- The Ranks screen exposes debug-only preview buttons for **no rank** and all ten rank thresholds. Each preview swaps only the temporary demo world; production history is untouched.
 - Leaving demo mode or killing the process discards demo data.
 
 ---
@@ -388,7 +417,8 @@ Properties:
 - `TrustedTimeProvider` anchors server time to `elapsedRealtimeNanos`. The wall clock is used only before the first successful sync or for display formatting in the selected timezone.
 - A failed resync keeps the previous monotonic anchor but marks it unsynchronized, so the timer neither jumps nor claims fresh trust.
 - Future starts and relapses are rejected with a small (5 s) server-side skew allowance.
-- Achievements use `ZonedDateTime` in the original timezone and clamp to the last valid day for month-end/leap-day arithmetic.
+- A completed rank day is exactly `86,400,000` milliseconds of elapsed chapter time. `completedDays = floor(elapsedMillis / 86_400_000)` from the trusted start; calendar dates, local midnight, DST, month length, and leap days never change a threshold.
+- Rank unlocks are recalculated from stored chapter starts. On app open and foreground, every milestone crossed while the app was closed is derived and persisted; live ticks do the same while the app is open. The database canonicalizes each unlock timestamp from the chapter start.
 - Stats count real chapter durations and exclude gaps between chapters.
 
 ---
@@ -399,8 +429,10 @@ Properties:
 - No passwords are stored by the app; Supabase Auth owns credentials.
 - Session tokens are AES/GCM-encrypted with a non-exportable Android Keystore key.
 - Auth preferences and the offline cache are excluded from Android backup.
-- The offline cache is app-private and per-user; it remains on the device for offline continuity and is excluded from Android backup.
-- RLS and ownership checks protect every cloud row.
+- The offline cache is app-private and per-user; it remains on the device for offline continuity, is excluded from Android backup, and is removed on explicit sign-out or account deletion.
+- Explicit sign-out clears the local encrypted session even when the server revocation call fails; the offline cache is removed too.
+- RLS and ownership checks protect every cloud row; RPC-only tables reject direct client writes.
+- New-format `sb_secret_...` keys and legacy `service_role` JWTs are rejected at configuration time.
 - Account deletion is server-side and verified by the caller's JWT.
 - The app can be fully explored without creating an account (debug demo mode).
 
@@ -416,16 +448,18 @@ Properties:
 
 Covers:
 
-- timer breakdown, monotonic anchoring, server-time trust and fallback;
+- timer breakdown, monotonic anchoring, server-time trust and fallback, and wall-clock changes during synchronization;
 - future/backdated starts, relapse bounds, note length, input validation;
-- daily/monthly/yearly milestone definitions;
-- leap day, month-end, and DST/timezone arithmetic;
-- achievement preservation across chapters and celebration deduplication;
+- ten stable rank ids and thresholds, 23h59m59s, exact thresholds from 1 through 365 days, and ±1 ms boundary checks;
+- rank progress, next-rank remaining time, CONQUEROR finality, empty state, and future-start honesty;
+- historical rank preservation across relapses and new chapters, multi-milestone catch-up, duplicate suppression, persisted unlock timestamps, and celebration seen-keys;
+- debug preview coverage for no rank and all ten ranks;
 - statistics including gap exclusion and malformed data;
 - leap-year calendars, future-day handling, day lookup, and timezone boundaries;
-- demo repository seeding, conflicts, relapse flow, and honest cloud failures;
+- demo repository seeding, rank previews, idempotent demo unlocks, conflicts, relapse flow, and honest cloud failures;
 - JSON/CSV export shape, quoting, and duration calculations;
-- empty/malformed Supabase config and service-role rejection.
+- empty/malformed Supabase config, legacy service-role rejection, and `sb_secret_...` rejection;
+- auth/PostgREST error mapping, including wrong-password, already-ended chapter, active-streak, and duplicate-relapse cases.
 
 ### Compose UI tests
 
@@ -441,7 +475,7 @@ Run on a connected device/emulator:
 ./gradlew connectedDebugAndroidTest
 ```
 
-The tests cover the empty and active Home states, timestamp-derived timer text, Journey calendar/insights presence, and achievements counts. They are not claimed as executed unless a device was actually attached.
+The tests cover the empty and active Home states, timestamp-derived timer text, Journey calendar/insights presence, the ten-rank progression, current-rank highlighting, the empty rank state, and the debug preview panel. They are not claimed as executed unless a device was actually attached.
 
 ### Build verification
 
@@ -454,6 +488,7 @@ The tests cover the empty and active Home states, timestamp-derived timer text, 
 
 ## Known limitations
 
+- **No live Supabase project was connected in this environment.** SQL migrations, RLS/RPC behavior, and rank-threshold enforcement were executed against a local PostgreSQL 18 simulation; hosted auth, email delivery, PostgREST response shapes, and the deployed edge function still need a staging run.
 - **Instrumented UI tests were compiled but not executed in this environment**; no Android emulator/system image was available. Run `./gradlew connectedDebugAndroidTest` on a device to execute them.
 - Release signing is intentionally not configured. Add a private keystore and signing config before publishing.
 - Release minification is disabled by default; enable R8 and test the release build before shipping.
@@ -481,12 +516,12 @@ Implemented end-to-end in a single Android app module, with a separate Supabase 
 - [x] Auth screens, encrypted session persistence, PKCE, and deep-link handling.
 - [x] Onboarding and first-chapter setup with now/backdated start, future rejection, timezone capture, and one-active-chapter enforcement.
 - [x] Live timestamp-derived timer with optional high precision, monotonic/server anchoring, resync on lifecycle and mutation, and honest sync state.
-- [x] 19 daily/monthly/yearly milestones with original timezone, DST, leap-day and month-end handling, Canvas badges, and one-time celebrations.
+- [x] Ten stable rank milestones with exact 24-hour thresholds, live progress, original Canvas emblems, tiered one-time celebrations, debug previews, and permanent per-chapter unlock history.
 - [x] Journey calendar, day detail, insights, chapter history, relapse confirmation, and recovery flow that never auto-starts a streak.
 - [x] Profile, theming, accents, clock/precision/haptics settings, JSON/CSV export via document APIs, privacy screen, sign-out, and secure deletion.
-- [x] SQL migrations with tables, indexes, partial unique active chapter, RLS, restricted grants, and security-definer RPCs.
+- [x] SQL migrations with tables, indexes, partial unique active chapter, one-relapse enforcement, owner-consistency constraints, ten-rank catalog, insert-only unlock history, canonical threshold trigger, RLS, restricted grants, and security-definer RPCs.
 - [x] Edge function scaffold for JWT-verified server-side account deletion.
-- [x] Debug-only demo mode with three scenarios and explicit temporary/unconfigured messaging.
+- [x] Debug-only demo mode with three scenarios, eleven rank preview states, and explicit temporary/unconfigured messaging.
 - [x] Unit tests and Compose UI tests.
 - [x] README covering setup, migrations, deployment, redirects, security, and verification.
 
@@ -494,15 +529,18 @@ Implemented end-to-end in a single Android app module, with a separate Supabase 
 
 | Command | Result |
 |---|---|
-| `./gradlew test` | **BUILD SUCCESSFUL** — 53 unit tests, 0 failures, 0 errors across 9 test classes |
+| `./gradlew test` | **BUILD SUCCESSFUL** — 73 unit tests, 0 failures, 0 errors across 10 test classes |
 | `./gradlew assembleDebug` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/debug/app-debug.apk` produced |
 | `./gradlew assembleDebugAndroidTest` | **BUILD SUCCESSFUL** — `app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk` produced |
 | `./gradlew connectedDebugAndroidTest` | **Not run** — no emulator/system image was available in this environment |
+| Local PostgreSQL 18 migration + behavioral suite | **PASSED** — all four migrations, RLS, grants, RPC validation, rank thresholds, canonical timestamps, insert-only unlock history, duplicate suppression, and cascade deletion |
+
+The detailed pre-integration audit, including the fixes above and the remaining staging risks, is in [`AUDIT_REPORT.md`](AUDIT_REPORT.md).
 
 ### Honest caveats
 
 - Instrumented Compose tests were **compiled, not run**, because this environment had no emulator/system image.
-- There is no live Supabase project attached to this workspace, so cloud flows were verified by code inspection, local unit tests, and build success — not against a deployed backend.
+- There is no live Supabase project attached to this workspace, so cloud flows were verified by code inspection, local unit tests, a local PostgreSQL RLS/RPC suite, and build success — not against a deployed backend.
 - No release APK was signed or published.
 
 ---

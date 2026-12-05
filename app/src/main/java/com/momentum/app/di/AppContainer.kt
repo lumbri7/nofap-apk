@@ -17,16 +17,19 @@ import com.momentum.app.data.local.LocalDataCache
 import com.momentum.app.data.remote.supabase.SupabaseAuthRepository
 import com.momentum.app.data.remote.supabase.SupabaseClientProvider
 import com.momentum.app.data.remote.supabase.SupabaseConfig
+import com.momentum.app.data.remote.supabase.SupabaseMilestoneRepository
 import com.momentum.app.data.remote.supabase.SupabaseProfileRepository
 import com.momentum.app.data.remote.supabase.SupabaseServerTimeRepository
 import com.momentum.app.data.remote.supabase.SupabaseStreakRepository
 import com.momentum.app.data.repository.DemoAuthRepository
+import com.momentum.app.data.repository.DemoMilestoneRepository
 import com.momentum.app.data.repository.DemoProfileRepository
 import com.momentum.app.data.repository.DemoStreakRepository
 import com.momentum.app.data.repository.DemoWorld
 import com.momentum.app.domain.model.DemoScenario
 import com.momentum.app.domain.repository.AuthRepository
 import com.momentum.app.domain.repository.ExportFormat
+import com.momentum.app.domain.repository.MilestoneRepository
 import com.momentum.app.domain.repository.ProfileRepository
 import com.momentum.app.domain.repository.SettingsRepository
 import com.momentum.app.domain.repository.StreakRepository
@@ -86,10 +89,12 @@ class AppContainer(context: Context) {
     private val demoAuthRepository = DemoAuthRepository(demoWorld)
     private val demoProfileRepository = DemoProfileRepository(demoWorld)
     private val demoStreakRepository = DemoStreakRepository(demoWorld)
+    private val demoMilestoneRepository = DemoMilestoneRepository(demoWorld)
 
     private val cloudAuthRepository = SupabaseAuthRepository(cloudClient, supabaseConfig)
     private val cloudProfileRepository = SupabaseProfileRepository(cloudClient, localCache)
     private val cloudStreakRepository = SupabaseStreakRepository(cloudClient, localCache)
+    private val cloudMilestoneRepository = SupabaseMilestoneRepository(cloudClient)
 
     private val demoServerTimeRepository = DemoServerTimeRepository(clock)
     private val cloudServerTimeRepository = SupabaseServerTimeRepository(cloudClient)
@@ -113,6 +118,9 @@ class AppContainer(context: Context) {
 
     val streakRepository: StreakRepository
         get() = if (_mode.value == AppMode.DEMO) demoStreakRepository else cloudStreakRepository
+
+    val milestoneRepository: MilestoneRepository
+        get() = if (_mode.value == AppMode.DEMO) demoMilestoneRepository else cloudMilestoneRepository
 
     val isDemo: Boolean
         get() = _mode.value == AppMode.DEMO

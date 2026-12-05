@@ -10,6 +10,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.from
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 
 class SupabaseProfileRepository(
     private val client: SupabaseClient?,
@@ -28,8 +29,10 @@ class SupabaseProfileRepository(
 
             val dto = existing ?: createProfile(supabase, userId)
             val profile = dto.toDomain(email = supabase.auth.currentUserOrNull()?.email)
-            cache.saveProfile(userId, profile)
+            runCatching { cache.saveProfile(userId, profile) }
             Outcome.Success(profile)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             val mapped = SupabaseErrorMapper.map(error)
             val cached = cache.loadProfile(userId)
@@ -94,8 +97,10 @@ class SupabaseProfileRepository(
                 timezone = resolvedZone,
                 onboardingCompleted = resolvedOnboarding,
             )).toDomain(email = supabase.auth.currentUserOrNull()?.email)
-            cache.saveProfile(userId, profile)
+            runCatching { cache.saveProfile(userId, profile) }
             Outcome.Success(profile)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Outcome.Failure(SupabaseErrorMapper.map(error))
         }

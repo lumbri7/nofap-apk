@@ -4,11 +4,15 @@ import com.momentum.app.core.common.AppError
 import com.momentum.app.core.common.Outcome
 import com.momentum.app.core.time.MonotonicClock
 import com.momentum.app.domain.model.DemoScenario
+import com.momentum.app.domain.model.MilestoneCatalog
+import com.momentum.app.domain.model.MilestonePreview
+import com.momentum.app.domain.model.MilestoneUnlock
 import com.momentum.app.domain.model.RelapseEvent
 import com.momentum.app.domain.model.StreakAttempt
 import com.momentum.app.domain.model.StreakHistory
 import com.momentum.app.domain.model.UserProfile
 import com.momentum.app.domain.repository.AuthRepository
+import com.momentum.app.domain.repository.MilestoneRepository
 import com.momentum.app.domain.repository.ProfileRepository
 import com.momentum.app.domain.repository.SignUpResult
 import com.momentum.app.domain.repository.StreakRepository
@@ -32,13 +36,16 @@ class DemoWorld(
     private val mutex = Mutex()
     private val _profile = MutableStateFlow(seedProfile(DemoScenario.Full))
     private val _history = MutableStateFlow(seedHistory(DemoScenario.Full))
+    private val _milestoneUnlocks = MutableStateFlow<List<MilestoneUnlock>>(emptyList())
 
     val profile: StateFlow<UserProfile> = _profile.asStateFlow()
     val history: StateFlow<StreakHistory> = _history.asStateFlow()
+    val milestoneUnlocks: StateFlow<List<MilestoneUnlock>> = _milestoneUnlocks.asStateFlow()
 
     fun reset(scenario: DemoScenario) {
         _profile.value = seedProfile(scenario)
         _history.value = seedHistory(scenario)
+        _milestoneUnlocks.value = emptyList()
     }
 
     fun now(): Instant = Instant.ofEpochMilli(clock.wallClockMillis())
@@ -110,6 +117,24 @@ class DemoWorld(
         Outcome.Success(event)
     }
 
+    suspend fun recordMilestoneUnlocks(
+        unlocks: List<MilestoneUnlock>,
+    ): List<MilestoneUnlock> = mutex.withLock {
+        val knownAttempts = _history.value.attempts.map { it.id }.toSet()
+        val merged = _milestoneUnlocks.value.associateBy { it.key }.toMutableMap()
+        unlocks.forEach { unlock ->
+            if (unlock.attemptId !in knownAttempts) return@forEach
+            if (MilestoneCatalog.definition(unlock.milestoneId) == null) return@forEach
+            if (merged.containsKey(unlock.key)) return@forEach
+            merged[unlock.key] = unlock.copy(
+                id = "demo-unlock-${unlock.attemptId}-${unlock.milestoneId}",
+                createdAt = now(),
+            )
+        }
+        _milestoneUnlocks.value = merged.values.sortedBy { it.unlockedAt }
+        _milestoneUnlocks.value
+    }
+
     private fun seedProfile(scenario: DemoScenario): UserProfile = UserProfile(
         id = DEMO_USER_ID,
         email = "alex.morgan@demo.momentum.app",
@@ -121,6 +146,7 @@ class DemoWorld(
 
     private fun seedHistory(scenario: DemoScenario): StreakHistory {
         if (!scenario.includeHistory) return StreakHistory()
+        scenario.preview?.let { preview -> return seedPreviewHistory(preview) }
 
         val zone = ZoneId.systemDefault()
         val now = now()
@@ -171,6 +197,30 @@ class DemoWorld(
         )
 
         return StreakHistory(attempts = attempts, relapseEvents = relapses)
+    }
+
+    /**
+     * A single in-memory chapter positioned just past the requested threshold. The extra half-day
+     * keeps every preview stable while still showing real progress toward the next rank.
+     */
+    private fun seedPreviewHistory(preview: MilestonePreview): StreakHistory {
+        val zone = ZoneId.systemDefault()
+        val now = now()
+        val elapsed = preview.requiredDays
+            ?.let { Duration.ofDays(it.toLong()).plusHours(12) }
+            ?: Duration.ofHours(12)
+        val start = now.minus(elapsed)
+        return StreakHistory(
+            attempts = listOf(
+                StreakAttempt(
+                    id = "demo-preview-${preview.name.lowercase()}",
+                    startedAt = start,
+                    startTimezone = zone.id,
+                    createdAt = start,
+                    updatedAt = start,
+                )
+            ),
+        )
     }
 
     private fun attempt(id: String, start: Instant, end: Instant, zone: ZoneId) = StreakAttempt(
@@ -285,4 +335,16 @@ class DemoStreakRepository(
         occurredAt: Instant,
         note: String?,
     ): Outcome<RelapseEvent> = world.recordRelapse(attemptId, occurredAt, note)
+}
+
+class DemoMilestoneRepository(
+    private val world: DemoWorld,
+) : MilestoneRepository {
+    override suspend fun getUnlocks(): Outcome<List<MilestoneUnlock>> =
+        Outcome.Success(world.milestoneUnlocks.first())
+
+    override suspend fun recordUnlocks(unlocks: List<MilestoneUnlock>): Outcome<Unit> {
+        world.recordMilestoneUnlocks(unlocks)
+        return Outcome.Success(Unit)
+    }
 }

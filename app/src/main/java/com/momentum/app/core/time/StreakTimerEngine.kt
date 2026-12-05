@@ -113,14 +113,17 @@ class TrustedTimeProvider(
     }
 
     suspend fun synchronize(): TimeSyncState {
-        val requestStart = clock.wallClockMillis()
+        // Measure the round trip with the monotonic clock. Using the wall clock here would let a
+        // device clock change during the request distort the server anchor by up to that change.
+        val requestStartNanos = clock.elapsedRealtimeNanos()
         val result = serverTimeRepository.fetchServerTime()
-        val requestEnd = clock.wallClockMillis()
+        val responseNanos = clock.elapsedRealtimeNanos()
 
         return when (result) {
             is com.momentum.app.core.common.Outcome.Success -> {
                 val sample = result.value
-                val roundTrip = (requestEnd - requestStart).coerceAtLeast(0L)
+                val roundTrip = ((responseNanos - requestStartNanos) / 1_000_000L)
+                    .coerceAtLeast(0L)
                 // The server timestamp is observed at approximately the midpoint of the request.
                 val estimatedServerNow = sample.serverEpochMillis + roundTrip / 2
                 synchronized(lock) {

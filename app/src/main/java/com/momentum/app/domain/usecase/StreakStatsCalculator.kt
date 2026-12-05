@@ -14,15 +14,12 @@ data class StreakStatistics(
     val lastStartedAt: Instant? = null,
     val currentStartedAt: Instant? = null,
     val longestAttemptId: String? = null,
-    val unlockedAchievements: Int = 0,
-    val totalAchievements: Int = com.momentum.app.domain.model.AchievementCatalog.all.size,
 )
 
 object StreakStatsCalculator {
     fun calculate(
         history: StreakHistory,
         now: Instant,
-        unlockedAchievements: Int = 0,
     ): StreakStatistics {
         val safeAttempts = history.attempts.filter { attempt ->
             val ended = attempt.endedAt
@@ -45,7 +42,6 @@ object StreakStatsCalculator {
             lastStartedAt = safeAttempts.maxByOrNull { it.startedAt }?.startedAt,
             currentStartedAt = active?.startedAt,
             longestAttemptId = longest?.key?.id,
-            unlockedAchievements = unlockedAchievements,
         )
     }
 

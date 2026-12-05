@@ -5,6 +5,9 @@ import com.momentum.app.core.common.Outcome
 import com.momentum.app.core.time.MonotonicClock
 import com.momentum.app.domain.model.DemoScenario
 import com.momentum.app.domain.model.EndReason
+import com.momentum.app.domain.model.MilestonePreview
+import com.momentum.app.domain.model.MilestoneUnlock
+import com.momentum.app.domain.usecase.MilestoneEngine
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -30,6 +33,7 @@ class DemoRepositoriesTest {
     private val streaks = DemoStreakRepository(world)
     private val profiles = DemoProfileRepository(world)
     private val auth = DemoAuthRepository(world)
+    private val milestones = DemoMilestoneRepository(world)
 
     @Test
     fun `full demo scenario seeds a realistic active chapter and completed history`() = runTest {
@@ -157,6 +161,46 @@ class DemoRepositoriesTest {
         val completed = profiles.markOnboardingComplete("  Jordan  ").getOrNull()!!
         assertTrue(completed.onboardingCompleted)
         assertEquals("Jordan", completed.displayName)
+    }
+
+    @Test
+    fun `rank previews place the demo chapter just past each threshold`() = runTest {
+        MilestonePreview.entries.forEach { preview ->
+            world.reset(DemoScenario.preview(preview))
+            val history = streaks.getHistory().getOrNull()!!
+            val rank = MilestoneEngine.currentRank(history, world.now())
+
+            assertEquals(1, history.attempts.size)
+            assertNotNull(history.activeAttempt)
+            if (preview == MilestonePreview.NO_RANK) {
+                assertNull(rank.definition)
+                assertEquals("LEVEL_1", rank.nextMilestone?.id)
+            } else {
+                assertEquals(preview.milestoneId, rank.definition?.id)
+            }
+        }
+    }
+
+    @Test
+    fun `demo rank unlocks are idempotent and scoped to known chapters`() = runTest {
+        world.reset(DemoScenario.preview(MilestonePreview.LEVEL_5))
+        val history = streaks.getHistory().getOrNull()!!
+        val attemptId = history.activeAttempt!!.id
+        val missing = MilestoneEngine.missingUnlocks(history, world.now())
+
+        assertEquals(listOf("LEVEL_1", "LEVEL_2", "LEVEL_3", "LEVEL_4", "LEVEL_5"), missing.map { it.milestoneId })
+        assertTrue(milestones.recordUnlocks(missing) is Outcome.Success)
+        assertTrue(milestones.recordUnlocks(missing) is Outcome.Success)
+
+        val stored = milestones.getUnlocks().getOrNull()!!
+        assertEquals(5, stored.size)
+        assertTrue(stored.all { it.attemptId == attemptId })
+        assertEquals(5, stored.map { it.key }.toSet().size)
+
+        milestones.recordUnlocks(
+            listOf(MilestoneUnlock("", "missing-attempt", "LEVEL_1", now))
+        )
+        assertEquals(5, milestones.getUnlocks().getOrNull()!!.size)
     }
 
     @Test

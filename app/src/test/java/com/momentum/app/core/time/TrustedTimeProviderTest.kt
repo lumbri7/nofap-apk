@@ -56,6 +56,33 @@ class TrustedTimeProviderTest {
     }
 
     @Test
+    fun `a wall clock change during a sync does not distort the round trip`() {
+        val clock = FakeClock(wallMillis = 100_000L, elapsedNanos = 0L)
+        val repository = object : ServerTimeRepository {
+            override suspend fun fetchServerTime(): Outcome<ServerTimeSample> {
+                // The user changes the wall clock while the request is in flight.
+                clock.wallMillis += 3_600_000L
+                clock.elapsedNanos += 20_000_000L
+                return Outcome.Success(
+                    ServerTimeSample(
+                        serverEpochMillis = 10_000L,
+                        roundTripMillis = 20L,
+                        source = TimeSource.SERVER,
+                    )
+                )
+            }
+        }
+        val provider = TrustedTimeProvider(clock, repository)
+
+        kotlinx.coroutines.runBlocking { provider.synchronize() }
+
+        // Only the monotonic 20 ms round trip is compensated, not the wall-clock jump.
+        assertEquals(10_010L, provider.nowMillis())
+        clock.elapsedNanos += 30_000_000L
+        assertEquals(10_040L, provider.nowMillis())
+    }
+
+    @Test
     fun `the provider falls back to the wall clock before the first successful sync`() {
         val clock = FakeClock(wallMillis = 912_345L, elapsedNanos = 5L)
         val repository = FakeServerTimeRepository(

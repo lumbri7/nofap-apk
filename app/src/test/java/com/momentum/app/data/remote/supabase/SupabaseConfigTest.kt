@@ -65,4 +65,36 @@ class SupabaseConfigTest {
 
         assertFalse(config.isConfigured)
     }
+
+    @Test
+    fun `new-format secret keys are rejected like a service role key`() {
+        val secret = "sb_secret_abcdefghijklmnopqrstuvwxyz"
+        val publishable = "sb_publishable_abcdefghijklmnopqrstuvwxyz"
+
+        assertTrue(SupabaseConfig.looksLikeSecretKey(secret))
+        assertTrue(SupabaseConfig.looksLikeSecretKey("  $secret  "))
+        assertFalse(SupabaseConfig.looksLikeSecretKey(publishable))
+        assertFalse(SupabaseConfig.looksLikeSecretKey(""))
+
+        val config = SupabaseConfig(
+            url = "https://example.supabase.co",
+            publishableKey = secret,
+            redirectScheme = "momentum",
+            redirectHost = "auth",
+        )
+
+        assertFalse(config.isConfigured)
+    }
+
+    @Test
+    fun `a publishable key with the secret prefix inside the name is not rejected`() {
+        val config = SupabaseConfig(
+            url = "https://example.supabase.co",
+            publishableKey = "sb_publishable_sb_secret_not_a_secret",
+            redirectScheme = "momentum",
+            redirectHost = "auth",
+        )
+
+        assertTrue(config.isConfigured)
+    }
 }

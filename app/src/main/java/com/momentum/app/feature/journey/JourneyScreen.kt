@@ -229,7 +229,7 @@ fun JourneyScreen(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     MomentumEyebrow("Insights")
                     Spacer(Modifier.weight(1f))
-                    MomentumTextAction(text = "Achievements", onClick = onViewAchievements)
+                    MomentumTextAction(text = "Ranks", onClick = onViewAchievements)
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

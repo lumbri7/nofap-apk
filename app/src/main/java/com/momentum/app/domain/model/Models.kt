@@ -123,10 +123,18 @@ data class DemoScenario(
     val includeHistory: Boolean,
     val onboardingCompleted: Boolean,
     val displayName: String = "Alex",
+    /** Debug-only rank preview. Production scenarios always leave this null. */
+    val preview: MilestonePreview? = null,
 ) {
     companion object {
         val Full = DemoScenario(includeHistory = true, onboardingCompleted = true)
         val Onboarding = DemoScenario(includeHistory = false, onboardingCompleted = false)
         val StreakSetup = DemoScenario(includeHistory = false, onboardingCompleted = true)
+
+        fun preview(preview: MilestonePreview): DemoScenario = DemoScenario(
+            includeHistory = true,
+            onboardingCompleted = true,
+            preview = preview,
+        )
     }
 }

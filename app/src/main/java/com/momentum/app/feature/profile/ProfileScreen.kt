@@ -62,8 +62,8 @@ import com.momentum.app.core.design.MomentumPill
 import com.momentum.app.core.design.MomentumStatTile
 import com.momentum.app.core.design.MomentumTextField
 import com.momentum.app.core.time.TimeFormatters
-import com.momentum.app.domain.model.AchievementCatalog
-import com.momentum.app.domain.usecase.AchievementEngine
+import com.momentum.app.domain.model.MilestoneCatalog
+import com.momentum.app.domain.usecase.MilestoneEngine
 import com.momentum.app.domain.usecase.StreakStatsCalculator
 import com.momentum.app.feature.app.AppUiState
 import com.momentum.app.feature.app.AppViewModel
@@ -88,8 +88,8 @@ fun ProfileScreen(
     val stats = remember(state.history, now.minusSeconds(now.epochSecond % 30)) {
         StreakStatsCalculator.calculate(state.history, now)
     }
-    val achievements = remember(state.history, now.minusSeconds(now.epochSecond % 30)) {
-        AchievementEngine.achievedCount(state.history, now)
+    val achievements = remember(state.history, state.milestoneUnlocks, now.minusSeconds(now.epochSecond % 30)) {
+        MilestoneEngine.achievedCount(state.history, now, state.milestoneUnlocks)
     }
     var showEditName by remember { mutableStateOf(false) }
     var showSignOut by remember { mutableStateOf(false) }
@@ -171,8 +171,8 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f),
                     )
                     ProfileMiniStat(
-                        value = "$achievements / ${AchievementCatalog.all.size}",
-                        label = "milestones",
+                        value = "$achievements / ${MilestoneCatalog.all.size}",
+                        label = "ranks",
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -237,8 +237,8 @@ fun ProfileScreen(
                     RowDivider()
                     ProfileRow(
                         icon = Icons.Outlined.EmojiEvents,
-                        title = "Milestones",
-                        caption = "$achievements earned across ${stats.totalAttempts} chapters",
+                        title = "Rank progression",
+                        caption = "$achievements of ${MilestoneCatalog.all.size} ranks earned across ${stats.totalAttempts} chapters",
                         onClick = onOpenAchievements,
                         tint = colors.achievementViolet,
                     )

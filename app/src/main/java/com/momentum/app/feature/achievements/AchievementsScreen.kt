@@ -1,6 +1,7 @@
 package com.momentum.app.feature.achievements
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -15,14 +16,12 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.rounded.Close
@@ -37,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -46,53 +46,51 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.momentum.app.core.design.AchievementBadge
 import com.momentum.app.core.design.LocalMomentumColors
 import com.momentum.app.core.design.LockedBadgeOverlay
+import com.momentum.app.core.design.MilestoneBadge
 import com.momentum.app.core.design.MomentumCard
 import com.momentum.app.core.design.MomentumEyebrow
+import com.momentum.app.core.design.MomentumPill
 import com.momentum.app.core.design.ProgressBar
 import com.momentum.app.core.time.TimeFormatters
-import com.momentum.app.domain.model.AchievementCatalog
-import com.momentum.app.domain.model.AchievementCategory
-import com.momentum.app.domain.model.AchievementDefinition
-import com.momentum.app.domain.model.AchievementRecord
+import com.momentum.app.domain.model.MilestoneCatalog
+import com.momentum.app.domain.model.MilestonePreview
+import com.momentum.app.domain.model.MilestoneRecord
+import com.momentum.app.domain.model.MilestoneUnlock
 import com.momentum.app.domain.model.StreakHistory
-import com.momentum.app.domain.usecase.AchievementEngine
+import com.momentum.app.domain.usecase.MilestoneEngine
 import java.time.Instant
 import java.time.ZoneId
-import java.util.Locale
 
 @Composable
 fun AchievementsScreen(
     history: StreakHistory,
     now: Instant,
     zone: ZoneId,
+    unlocks: List<MilestoneUnlock> = emptyList(),
+    previewEnabled: Boolean = false,
+    onPreviewMilestone: (MilestonePreview) -> Unit = {},
 ) {
     val viewModel: AchievementsViewModel = viewModel()
     val uiState by viewModel.state.collectAsStateWithLifecycle()
     val colors = LocalMomentumColors.current
-    val evaluation = remember(history, now.epochSecond / 30) {
-        AchievementEngine.evaluate(history, now)
+    val evaluation = remember(history, unlocks, now) {
+        MilestoneEngine.evaluate(history, now, unlocks)
     }
-    val displayed = remember(evaluation.records, uiState.filter) {
-        if (uiState.filter == null) evaluation.records
-        else evaluation.records.filter { it.definition.category == uiState.filter }
-    }
+    val currentRank = evaluation.currentRank
     val selectedRecord = evaluation.records.firstOrNull {
-        it.definition.id == uiState.selectedAchievementId
+        it.definition.id == uiState.selectedMilestoneId
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
+    LazyColumn(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("screen.achievements"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item {
             Column {
                 Text(
                     text = "Achievements",
@@ -101,99 +99,56 @@ fun AchievementsScreen(
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    text = "Milestones drawn from real elapsed time — daily, calendar monthly, and yearly.",
+                    text = "Ten ranks, earned only from completed days in a chapter. One day is exactly 24 hours.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                 )
             }
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            MomentumCard(accentGlow = true, contentPadding = PaddingValues(20.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(colors.achievementGold.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.EmojiEvents,
-                            contentDescription = null,
-                            tint = colors.achievementGold,
-                            modifier = Modifier.size(26.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${evaluation.unlockedCount} of ${AchievementCatalog.all.size}",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "milestones earned across every chapter",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.textSecondary,
-                        )
-                    }
-                    Text(
-                        text = "${(evaluation.unlockedCount * 100) / AchievementCatalog.all.size}%",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.achievementGold,
-                    )
-                }
-                Spacer(Modifier.height(14.dp))
-                ProgressBar(
-                    progress = evaluation.unlockedCount.toFloat() / AchievementCatalog.all.size,
-                    color = colors.achievementGold,
-                )
-                val next = evaluation.nextMilestone
-                if (next != null) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "Next: ${next.definition.name} · ${TimeFormatters.remainingNarrative(next.remaining)} remaining",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.textMuted,
-                    )
-                }
-            }
-        }
-
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AchievementFilterChip(
-                    label = "All",
-                    selected = uiState.filter == null,
-                    onClick = { viewModel.setFilter(null) },
-                )
-                AchievementCategory.entries.forEach { category ->
-                    AchievementFilterChip(
-                        label = category.label,
-                        selected = uiState.filter == category,
-                        onClick = { viewModel.setFilter(category) },
-                    )
-                }
-            }
-        }
-
-        items(displayed, key = { it.definition.id }) { record ->
-            AchievementGridCard(
-                record = record,
-                onClick = { viewModel.selectAchievement(record.definition.id) },
+        item {
+            RankSummaryCard(
+                unlockedCount = evaluation.unlockedCount,
+                totalCount = MilestoneCatalog.all.size,
             )
         }
 
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        if (currentRank.hasActiveChapter) {
+            item {
+                CurrentRankCard(
+                    rank = currentRank,
+                    modifier = Modifier.testTag("achievements.current-rank"),
+                )
+            }
+        } else if (evaluation.unlockedCount == 0) {
+            item {
+                EmptyRankCard(modifier = Modifier.testTag("achievements.empty"))
+            }
+        }
+
+        if (previewEnabled) {
+            item {
+                MilestonePreviewPanel(onPreviewMilestone = onPreviewMilestone)
+            }
+        }
+
+        item {
+            Spacer(Modifier.height(4.dp))
+            MomentumEyebrow("Rank progression")
+        }
+
+        items(evaluation.records, key = { it.definition.id }) { record ->
+            MilestoneCard(
+                record = record,
+                zone = zone,
+                onClick = { viewModel.selectMilestone(record.definition.id) },
+            )
+        }
+
+        item {
             Spacer(Modifier.height(4.dp))
             Text(
-                text = "Daily milestones use 24-hour periods. Monthly and yearly milestones follow the calendar in the timezone where each chapter began, including leap days and month-end dates.",
+                text = "Ranks belong to the chapter that earned them. A reset starts a new chapter at zero, but every unlock already earned stays in your history forever.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.textMuted,
             )
@@ -201,119 +156,303 @@ fun AchievementsScreen(
     }
 
     if (selectedRecord != null) {
-        AchievementDetailDialog(
+        MilestoneDetailDialog(
             record = selectedRecord,
-            now = now,
             zone = zone,
-            onDismiss = { viewModel.selectAchievement(null) },
+            onDismiss = { viewModel.selectMilestone(null) },
         )
     }
 }
 
 @Composable
-private fun AchievementFilterChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun RankSummaryCard(
+    unlockedCount: Int,
+    totalCount: Int,
 ) {
     val colors = LocalMomentumColors.current
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(if (selected) colors.accent else colors.surfaceElevated.copy(alpha = 0.65f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp)
-            .testTag("achievements.filter.${label.lowercase()}"),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) colors.onAccent else colors.textSecondary,
-        )
-    }
-}
-
-@Composable
-private fun AchievementGridCard(
-    record: AchievementRecord,
-    onClick: () -> Unit,
-) {
-    val colors = LocalMomentumColors.current
-    val unlocked = record.isUnlocked
-    MomentumCard(
-        onClick = onClick,
-        contentPadding = PaddingValues(14.dp),
-        modifier = Modifier.testTag("achievement.${record.definition.id}"),
-    ) {
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            AchievementBadge(
-                definition = record.definition,
-                unlocked = unlocked,
-                progress = record.progress,
-                modifier = Modifier.size(88.dp),
+    MomentumCard(accentGlow = true, contentPadding = PaddingValues(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(54.dp)
+                    .clip(CircleShape)
+                    .background(colors.achievementGold.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.EmojiEvents,
+                    contentDescription = null,
+                    tint = colors.achievementGold,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "$unlockedCount of $totalCount",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = colors.textPrimary,
+                    modifier = Modifier.testTag("achievements.summary"),
+                )
+                Text(
+                    text = "ranks earned across every chapter",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                )
+            }
+            Text(
+                text = "${(unlockedCount * 100) / totalCount}%",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.achievementGold,
             )
-            if (!unlocked) {
-                LockedBadgeOverlay(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(top = 1.dp, end = 1.dp)
+        }
+        Spacer(Modifier.height(14.dp))
+        ProgressBar(
+            progress = unlockedCount.toFloat() / totalCount.toFloat(),
+            color = colors.achievementGold,
+        )
+    }
+}
+
+@Composable
+private fun CurrentRankCard(
+    rank: com.momentum.app.domain.model.CurrentRank,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalMomentumColors.current
+    val definition = rank.definition
+    val accent = definition?.let { Color(it.accentArgb) } ?: colors.accent
+    val next = rank.nextMilestone
+    MomentumCard(
+        modifier = modifier,
+        accentGlow = true,
+        contentPadding = PaddingValues(18.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val badgeDefinition = definition ?: MilestoneCatalog.all.first()
+            MilestoneBadge(
+                definition = badgeDefinition,
+                unlocked = definition != null,
+                progress = rank.progress,
+                modifier = Modifier.size(66.dp),
+            )
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                MomentumEyebrow("Current rank", color = accent)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = definition?.displayName ?: "First rank ahead",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.textPrimary,
+                    modifier = Modifier.testTag("achievements.rank-name"),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = when {
+                        definition == null -> "LEVEL 1 unlocks after 1 completed day."
+                        rank.isFinal -> "${rank.completedDays} completed days · highest rank reached"
+                        else -> "${rank.completedDays} completed days · ${next?.displayName} in ${rank.remainingWholeDays} ${if (rank.remainingWholeDays == 1L) "day" else "days"}"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
                 )
             }
         }
+        Spacer(Modifier.height(14.dp))
+        ProgressBar(progress = rank.progress, color = accent)
+    }
+}
+
+@Composable
+private fun EmptyRankCard(modifier: Modifier = Modifier) {
+    val colors = LocalMomentumColors.current
+    MomentumCard(modifier = modifier, contentPadding = PaddingValues(20.dp)) {
+        MilestoneBadge(
+            definition = MilestoneCatalog.all.first(),
+            unlocked = false,
+            progress = 0f,
+            modifier = Modifier.size(72.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = "Your first rank is one completed day away.",
+            style = MaterialTheme.typography.titleMedium,
+            color = colors.textPrimary,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "Begin a chapter and the first 24 hours will start the climb. No rank is invented before the time is real.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun MilestonePreviewPanel(
+    onPreviewMilestone: (MilestonePreview) -> Unit,
+) {
+    val colors = LocalMomentumColors.current
+    MomentumCard(
+        modifier = Modifier.testTag("achievements.preview-panel"),
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        MomentumEyebrow("Demo preview · debug only", color = colors.secondaryAccent)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Jump the temporary demo world to any rank state. Production history is never modified.",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.textSecondary,
+        )
         Spacer(Modifier.height(10.dp))
-        Text(
-            text = record.definition.name,
-            style = MaterialTheme.typography.titleSmall,
-            color = if (unlocked) colors.textPrimary else colors.textSecondary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-            maxLines = 2,
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = record.definition.category.label.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, letterSpacing = 1.1.sp),
-            color = colors.textMuted,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
-        if (unlocked) {
-            Text(
-                text = "Earned",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = colors.accent,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        } else {
-            ProgressBar(
-                progress = record.progress,
-                modifier = Modifier.fillMaxWidth(),
-                height = 4.dp,
-                color = colors.textMuted.copy(alpha = 0.7f),
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "${(record.progress * 100).toInt()}%",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
-                color = colors.textMuted,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth(),
-            )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MilestonePreview.entries.forEach { preview ->
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.surfaceHighest.copy(alpha = 0.7f))
+                        .clickable { onPreviewMilestone(preview) }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .testTag("achievement.preview.${preview.name.lowercase()}"),
+                ) {
+                    Text(
+                        text = preview.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textPrimary,
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun AchievementDetailDialog(
-    record: AchievementRecord,
-    now: Instant,
+private fun MilestoneCard(
+    record: MilestoneRecord,
+    zone: ZoneId,
+    onClick: () -> Unit,
+) {
+    val colors = LocalMomentumColors.current
+    val definition = record.definition
+    val accent = Color(definition.accentArgb)
+    val unlocked = record.isUnlocked
+    val current = record.isCurrentRank
+    MomentumCard(
+        onClick = onClick,
+        accentGlow = current,
+        contentPadding = PaddingValues(14.dp),
+        modifier = Modifier
+            .testTag("achievement.${definition.id}")
+            .then(
+                if (current) {
+                    Modifier.border(
+                        width = 1.5.dp,
+                        color = accent.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(24.dp),
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(contentAlignment = Alignment.Center) {
+                MilestoneBadge(
+                    definition = definition,
+                    unlocked = unlocked,
+                    progress = record.progress,
+                    modifier = Modifier.size(82.dp),
+                )
+                if (!unlocked) {
+                    LockedBadgeOverlay(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 1.dp, end = 1.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = definition.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = if (unlocked) colors.textPrimary else colors.textSecondary,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (current) {
+                        Spacer(Modifier.width(6.dp))
+                        MomentumPill(text = "Current", color = accent)
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = definition.condition,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textMuted,
+                )
+                Spacer(Modifier.height(6.dp))
+                when {
+                    unlocked -> {
+                        val first = record.firstUnlockedAt
+                        Text(
+                            text = if (first != null) {
+                                "Earned ${TimeFormatters.date(first, zone)}"
+                            } else {
+                                "Earned"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = accent,
+                        )
+                        if (record.isUnlockedInCurrentAttempt && !current) {
+                            Text(
+                                text = "Also earned in this chapter",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                                color = colors.textMuted,
+                            )
+                        }
+                    }
+
+                    record.progress > 0f -> {
+                        ProgressBar(
+                            progress = record.progress,
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 4.dp,
+                            color = colors.textMuted.copy(alpha = 0.7f),
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "${(record.progress * 100).toInt()}% through this chapter",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                            color = colors.textMuted,
+                        )
+                    }
+
+                    else -> Text(
+                        text = "Locked",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textMuted,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MilestoneDetailDialog(
+    record: MilestoneRecord,
     zone: ZoneId,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalMomentumColors.current
-    val locale = Locale.getDefault()
+    val definition = record.definition
+    val accent = Color(definition.accentArgb)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -331,9 +470,13 @@ private fun AchievementDetailDialog(
                     .heightIn(max = 640.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    MomentumEyebrow(record.definition.category.label)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MomentumEyebrow("Rank ${definition.order} of ${MilestoneCatalog.all.size}")
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = onDismiss) {
                         Icon(
@@ -343,64 +486,52 @@ private fun AchievementDetailDialog(
                         )
                     }
                 }
-                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    AchievementBadge(
-                        definition = record.definition,
-                        unlocked = record.isUnlocked,
-                        progress = record.progress,
-                        modifier = Modifier.size(136.dp),
-                    )
-                }
+                MilestoneBadge(
+                    definition = definition,
+                    unlocked = record.isUnlocked,
+                    progress = record.progress,
+                    modifier = Modifier.size(136.dp),
+                )
                 Spacer(Modifier.height(12.dp))
                 Text(
-                    text = record.definition.name,
+                    text = definition.displayName,
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = record.definition.description,
+                    text = definition.description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(16.dp))
-                DetailRow("Condition", record.definition.condition)
+                DetailRow("Requirement", definition.condition)
                 Spacer(Modifier.height(8.dp))
                 DetailRow(
                     "Status",
-                    if (record.isUnlocked) "Earned in ${record.wins.size} ${if (record.wins.size == 1) "chapter" else "chapters"}"
-                    else "In progress",
+                    when {
+                        record.isCurrentRank -> "Current rank"
+                        record.isUnlockedInCurrentAttempt -> "Earned in this chapter"
+                        record.isUnlocked -> "Earned in a previous chapter"
+                        else -> "Locked"
+                    },
                 )
                 if (record.isUnlocked) {
-                    val latest = record.mostRecentWin
-                    if (latest != null) {
+                    record.firstUnlockedAt?.let { first ->
                         Spacer(Modifier.height(8.dp))
-                        DetailRow(
-                            "First earned",
-                            "${TimeFormatters.date(record.wins.minOf { it.unlockedAt }, zone)} · ${record.wins.minOf { it.unlockedAt }.atZone(zone).year}",
-                        )
+                        DetailRow("First earned", TimeFormatters.date(first, zone))
+                    }
+                    record.mostRecentWin?.let { win ->
                         Spacer(Modifier.height(8.dp))
-                        DetailRow(
-                            "Most recent",
-                            TimeFormatters.dateTime(
-                                latest.unlockedAt,
-                                zone,
-                                com.momentum.app.core.time.ClockDisplayStyle(
-                                    com.momentum.app.domain.model.ClockFormat.H24,
-                                    locale,
-                                ),
-                            ),
-                        )
+                        DetailRow("Most recent", TimeFormatters.date(win.unlockedAt, zone))
                         Spacer(Modifier.height(8.dp))
-                        DetailRow("Original timezone", latest.attemptTimezone)
+                        DetailRow("Original timezone", win.attemptTimezone)
                     }
                 } else {
                     Spacer(Modifier.height(14.dp))
-                    ProgressBar(progress = record.progress)
+                    ProgressBar(progress = record.progress, modifier = Modifier.fillMaxWidth(), color = accent)
                     Spacer(Modifier.height(6.dp))
                     Text(
                         text = record.remaining?.let {
@@ -408,6 +539,7 @@ private fun AchievementDetailDialog(
                         } ?: "Begin a chapter to make progress here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textMuted,
+                        textAlign = TextAlign.Center,
                     )
                 }
                 Spacer(Modifier.height(20.dp))

@@ -1,11 +1,18 @@
 package com.momentum.app.feature.main
 
 import android.app.Activity
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,10 +53,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,14 +72,16 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.momentum.app.core.design.AchievementBadge
 import com.momentum.app.core.design.DemoModeBanner
+import com.momentum.app.core.design.LocalHapticsEnabled
 import com.momentum.app.core.design.LocalMomentumColors
+import com.momentum.app.core.design.LocalReduceMotion
+import com.momentum.app.core.design.MilestoneBadge
 import com.momentum.app.core.design.rememberTrustedNow
 import com.momentum.app.di.AppContainer
-import com.momentum.app.domain.model.AchievementDefinition
-import com.momentum.app.domain.model.AchievementWin
-import com.momentum.app.domain.usecase.AchievementEngine
+import com.momentum.app.domain.model.MilestoneDefinition
+import com.momentum.app.domain.model.MilestoneWin
+import com.momentum.app.domain.usecase.MilestoneEngine
 import com.momentum.app.feature.achievements.AchievementsScreen
 import com.momentum.app.feature.app.AppUiState
 import com.momentum.app.feature.app.AppViewModel
@@ -75,7 +90,9 @@ import com.momentum.app.feature.journey.JourneyScreen
 import com.momentum.app.feature.profile.ProfileScreen
 import com.momentum.app.feature.settings.PrivacyScreen
 import com.momentum.app.feature.settings.SettingsScreen
-import java.time.Duration
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.coroutines.launch
 
 private object MainRoutes {
@@ -95,7 +112,7 @@ private enum class Tab(
 ) {
     HOME(MainRoutes.HOME, "Home", Icons.Rounded.Home, Icons.Outlined.Home),
     JOURNEY(MainRoutes.JOURNEY, "Journey", Icons.Rounded.CalendarMonth, Icons.Outlined.CalendarMonth),
-    ACHIEVEMENTS(MainRoutes.ACHIEVEMENTS, "Milestones", Icons.Rounded.EmojiEvents, Icons.Outlined.EmojiEvents),
+    ACHIEVEMENTS(MainRoutes.ACHIEVEMENTS, "Ranks", Icons.Rounded.EmojiEvents, Icons.Outlined.EmojiEvents),
     PROFILE(MainRoutes.PROFILE, "Profile", Icons.Rounded.Person, Icons.Outlined.Person),
 }
 
@@ -115,6 +132,12 @@ fun MainScaffold(
     val colors = LocalMomentumColors.current
     val scope = rememberCoroutineScope()
     val activity = LocalContext.current as? Activity
+
+    // The timer host is the single live recalculation point. Each tick is a cheap pure evaluation;
+    // persistence only happens when a new threshold has actually been crossed.
+    LaunchedEffect(appState.activeAttempt?.id, now) {
+        app.ensureMilestonesRecorded(now)
+    }
 
     // At a top-level tab, back must leave the app rather than revealing the boot destination.
     // When Settings/Privacy is open, this handler is disabled and the inner NavHost handles back.
@@ -212,6 +235,9 @@ fun MainScaffold(
                         history = appState.history,
                         now = now,
                         zone = appState.profile?.zoneId ?: java.time.ZoneId.systemDefault(),
+                        unlocks = appState.milestoneUnlocks,
+                        previewEnabled = appState.isDemo && com.momentum.app.BuildConfig.DEBUG,
+                        onPreviewMilestone = app::enterMilestonePreview,
                     )
                 }
                 composable(MainRoutes.PROFILE) {
@@ -321,8 +347,9 @@ private fun MomentumBottomBar(
 }
 
 /**
- * Shows one calm, one-time celebration per newly earned milestone. Existing history older than a
- * week is treated as already celebrated, so reinstalling does not trigger a carnival of old wins.
+ * Shows one calm, one-time celebration per newly earned rank in the active chapter. Unlocks from
+ * previous chapters remain visible in Achievements but never interrupt a new chapter. Old local
+ * seen-keys are harmless because the new stable ids never collide with the retired catalog.
  */
 @Composable
 private fun CelebrationHost(
@@ -333,85 +360,149 @@ private fun CelebrationHost(
     onDismiss: (String) -> Unit,
 ) {
     val seen by container.settingsRepository.seenCelebrations.collectAsStateWithLifecycle(initialValue = emptySet())
-    val evaluation = remember(state.history, seen, now.epochSecond / 30) {
-        AchievementEngine.evaluate(state.history, now, seen)
+    val evaluation = remember(state.history, state.milestoneUnlocks, seen, now) {
+        MilestoneEngine.evaluate(state.history, now, state.milestoneUnlocks, seen)
     }
     val activeId = state.activeAttempt?.id
-    val candidates = remember(evaluation, activeId, now.epochSecond / 30) {
-        val cutoff = now.minus(Duration.ofDays(7))
+    val candidate = remember(evaluation, activeId, seen) {
         evaluation.records
-            .flatMap { record -> record.wins.map { win -> record.definition to win } }
-            .filter { (definition, win) -> "${win.attemptId}:${definition.id}" !in seen }
-            .filterNot { (_, win) -> win.attemptId != activeId && win.unlockedAt.isBefore(cutoff) }
-            .sortedByDescending { (_, win) -> win.unlockedAt }
+            .flatMap { record -> record.wins }
+            .filter { win -> win.isCurrentAttempt && win.key !in seen }
+            .sortedWith(compareBy({ it.unlockedAt }, { it.definition.order }))
+            .firstOrNull()
     }
-    val candidate = candidates.firstOrNull()
     var dismissedKey by remember { mutableStateOf<String?>(null) }
 
-    if (candidate != null) {
-        val (definition, win) = candidate
-        val key = "${win.attemptId}:${definition.id}"
-        if (dismissedKey != key) {
-            MilestoneCelebrationDialog(
-                definition = definition,
-                win = win,
-                onDismiss = {
-                    dismissedKey = key
-                    onDismiss(key)
-                },
-            )
-        }
+    if (candidate != null && candidate.key != dismissedKey) {
+        MilestoneCelebrationDialog(
+            definition = candidate.definition,
+            win = candidate,
+            onDismiss = {
+                dismissedKey = candidate.key
+                onDismiss(candidate.key)
+            },
+        )
     }
 }
 
 @Composable
 private fun MilestoneCelebrationDialog(
-    definition: AchievementDefinition,
-    win: AchievementWin,
+    definition: MilestoneDefinition,
+    win: MilestoneWin,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalMomentumColors.current
+    val accent = Color(definition.accentArgb)
+    val reduceMotion = LocalReduceMotion.current
+    val hapticsEnabled = LocalHapticsEnabled.current
+    val view = LocalView.current
+    var entered by remember(win.key) { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (entered || reduceMotion) 1f else 0.84f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 520),
+        label = "rankCelebrationScale",
+    )
+    val alpha by animateFloatAsState(
+        targetValue = if (entered || reduceMotion) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 360),
+        label = "rankCelebrationAlpha",
+    )
+
+    LaunchedEffect(win.key) {
+        entered = true
+        if (!hapticsEnabled) return@LaunchedEffect
+        val feedback = when {
+            definition.order >= 9 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
+                HapticFeedbackConstants.CONFIRM
+            definition.order >= 6 -> HapticFeedbackConstants.LONG_PRESS
+            else -> HapticFeedbackConstants.CLOCK_TICK
+        }
+        view.performHapticFeedback(feedback)
+    }
+
+    val particleCount = when {
+        definition.order >= 9 -> 18
+        definition.order >= 6 -> 12
+        else -> 8
+    }
+    val badgeSize = when {
+        definition.order >= 9 -> 164.dp
+        definition.order >= 6 -> 150.dp
+        else -> 136.dp
+    }
+
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(30.dp))
-                .background(colors.surface)
+                .background(
+                    Brush.radialGradient(
+                        colors = listOf(
+                            accent.copy(alpha = if (definition.order >= 9) 0.26f else 0.17f),
+                            colors.surface,
+                            colors.surface,
+                        ),
+                    )
+                )
                 .padding(26.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                AchievementBadge(
+            CelebrationParticles(
+                tint = accent,
+                count = particleCount,
+                modifier = Modifier.matchParentSize(),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .alpha(alpha)
+                    .scale(scale),
+            ) {
+                MilestoneBadge(
                     definition = definition,
                     unlocked = true,
                     progress = 1f,
-                    modifier = Modifier.size(150.dp),
+                    modifier = Modifier
+                        .size(badgeSize)
+                        .testTag("celebration.badge"),
                 )
                 Spacer(Modifier.height(16.dp))
                 Text(
-                    text = "MILESTONE REACHED",
+                    text = if (definition.order == 10) "CONQUEROR REACHED" else "RANK UNLOCKED",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 9.sp,
                         letterSpacing = 1.8.sp,
                     ),
-                    color = colors.achievementGold,
+                    color = accent,
+                    modifier = Modifier.testTag("celebration.label"),
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = definition.name,
+                    text = definition.displayName,
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.textPrimary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.testTag("celebration.rank-name"),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = definition.condition,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textMuted,
+                )
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = definition.description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textSecondary,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "Earned ${com.momentum.app.core.time.TimeFormatters.date(win.unlockedAt, java.time.ZoneId.of(win.attemptTimezone))}",
+                    text = "Earned ${com.momentum.app.core.time.TimeFormatters.date(
+                        win.unlockedAt,
+                        com.momentum.app.domain.model.zoneOrSystem(win.attemptTimezone),
+                    )}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.textMuted,
                 )
@@ -420,18 +511,59 @@ private fun MilestoneCelebrationDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(colors.accent.copy(alpha = 0.14f))
+                        .background(accent.copy(alpha = 0.16f))
                         .clickable(onClick = onDismiss)
-                        .padding(vertical = 14.dp),
+                        .padding(vertical = 14.dp)
+                        .testTag("celebration.dismiss"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         "Keep going",
                         style = MaterialTheme.typography.labelLarge,
-                        color = colors.accent,
+                        color = accent,
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CelebrationParticles(
+    tint: Color,
+    count: Int,
+    modifier: Modifier = Modifier,
+) {
+    val reduceMotion = LocalReduceMotion.current
+    val rotation = if (reduceMotion) {
+        0f
+    } else {
+        val transition = rememberInfiniteTransition(label = "rankCelebrationParticles")
+        val animated by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 9_000),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "rankCelebrationParticleRotation",
+        )
+        animated
+    }
+    Canvas(modifier = modifier) {
+        val centerPoint = center
+        val orbit = size.minDimension * 0.33f
+        repeat(count) { index ->
+            val angle = (index * 360f / count + rotation + index * 17f) * PI / 180.0
+            val distance = orbit * (0.92f + (index % 3) * 0.11f)
+            drawCircle(
+                color = tint.copy(alpha = 0.20f + (index % 4) * 0.07f),
+                radius = size.minDimension * (0.006f + (index % 3) * 0.003f),
+                center = Offset(
+                    centerPoint.x + (cos(angle) * distance).toFloat(),
+                    centerPoint.y + (sin(angle) * distance).toFloat(),
+                ),
+            )
         }
     }
 }

@@ -19,6 +19,7 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.buildJsonObject
@@ -52,8 +53,11 @@ class SupabaseStreakRepository(
                 relapseEvents = relapses.map { it.toDomain() }.sortedByDescending { it.occurredAt },
                 isStale = false,
             )
-            cache.saveHistory(userId, history)
+            // The cache is a convenience only; a write failure must not hide a good cloud read.
+            runCatching { cache.saveHistory(userId, history) }
             Outcome.Success(history)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             val mapped = SupabaseErrorMapper.map(error)
             val cached = cache.loadHistory(userId)
@@ -81,16 +85,20 @@ class SupabaseStreakRepository(
                 },
             ).decodeSingle<StreakAttemptDto>().toDomain()
 
-            val previous = cache.loadHistory(userId) ?: StreakHistory()
-            cache.saveHistory(
-                userId,
-                previous.copy(
-                    attempts = (listOf(attempt) + previous.attempts.filter { it.id != attempt.id })
-                        .sortedByDescending { it.startedAt },
-                    isStale = false,
-                ),
-            )
+            runCatching {
+                val previous = cache.loadHistory(userId) ?: StreakHistory()
+                cache.saveHistory(
+                    userId,
+                    previous.copy(
+                        attempts = (listOf(attempt) + previous.attempts.filter { it.id != attempt.id })
+                            .sortedByDescending { it.startedAt },
+                        isStale = false,
+                    ),
+                )
+            }
             Outcome.Success(attempt)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Outcome.Failure(SupabaseErrorMapper.map(error))
         }
@@ -114,24 +122,28 @@ class SupabaseStreakRepository(
                 },
             ).decodeSingle<RelapseEventDto>().toDomain()
 
-            cache.loadHistory(userId)?.let { previous ->
-                cache.saveHistory(
-                    userId,
-                    previous.copy(
-                        attempts = previous.attempts.map {
-                            if (it.id == attemptId) {
-                                it.copy(endedAt = occurredAt, endReason = EndReason.RELAPSE)
-                            } else {
-                                it
-                            }
-                        },
-                        relapseEvents = (listOf(event) + previous.relapseEvents.filterNot { it.id == event.id })
-                            .sortedByDescending { it.occurredAt },
-                        isStale = false,
-                    ),
-                )
+            runCatching {
+                cache.loadHistory(userId)?.let { previous ->
+                    cache.saveHistory(
+                        userId,
+                        previous.copy(
+                            attempts = previous.attempts.map {
+                                if (it.id == attemptId) {
+                                    it.copy(endedAt = occurredAt, endReason = EndReason.RELAPSE)
+                                } else {
+                                    it
+                                }
+                            },
+                            relapseEvents = (listOf(event) + previous.relapseEvents.filterNot { it.id == event.id })
+                                .sortedByDescending { it.occurredAt },
+                            isStale = false,
+                        ),
+                    )
+                }
             }
             Outcome.Success(event)
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Outcome.Failure(SupabaseErrorMapper.map(error))
         }
@@ -165,6 +177,8 @@ class SupabaseServerTimeRepository(
             val raw = supabase.postgrest.rpc("get_server_time").decodeAs<String>()
             val epochMillis = parseInstant(raw).toEpochMilli()
             Outcome.Success(ServerTimeSample(serverEpochMillis = epochMillis, roundTripMillis = 0, source = TimeSource.SERVER))
+        } catch (error: CancellationException) {
+            throw error
         } catch (error: Throwable) {
             Outcome.Failure(SupabaseErrorMapper.map(error))
         }

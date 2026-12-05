@@ -3,6 +3,7 @@ package com.momentum.app.domain.repository
 import com.momentum.app.core.common.Outcome
 import com.momentum.app.domain.model.AppSettings
 import com.momentum.app.domain.model.AuthUser
+import com.momentum.app.domain.model.MilestoneUnlock
 import com.momentum.app.domain.model.RelapseEvent
 import com.momentum.app.domain.model.StreakAttempt
 import com.momentum.app.domain.model.StreakHistory
@@ -54,6 +55,15 @@ interface SettingsRepository {
     suspend fun updateSettings(transform: (AppSettings) -> AppSettings)
     suspend fun markCelebrationSeen(key: String)
     suspend fun markCelebrationsSeen(keys: Set<String>)
+}
+
+/**
+ * Persistent rank unlocks. Implementations must be idempotent for the same
+ * (attemptId, milestoneId) pair and must never delete historical rows.
+ */
+interface MilestoneRepository {
+    suspend fun getUnlocks(): Outcome<List<MilestoneUnlock>>
+    suspend fun recordUnlocks(unlocks: List<MilestoneUnlock>): Outcome<Unit>
 }
 
 enum class ExportFormat {

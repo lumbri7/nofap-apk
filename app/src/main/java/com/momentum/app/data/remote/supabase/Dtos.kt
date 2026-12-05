@@ -28,6 +28,27 @@ internal data class StreakAttemptDto(
 )
 
 @Serializable
+internal data class MilestoneUnlockDto(
+    val id: String,
+    @SerialName("user_id") val userId: String? = null,
+    @SerialName("attempt_id") val attemptId: String,
+    @SerialName("milestone_id") val milestoneId: String,
+    @SerialName("unlocked_at") val unlockedAt: String,
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+/**
+ * Insert shape deliberately omits `id` and `user_id` so PostgreSQL defaults
+ * (`gen_random_uuid()` and `auth.uid()`) remain authoritative.
+ */
+@Serializable
+internal data class NewMilestoneUnlockDto(
+    @SerialName("attempt_id") val attemptId: String,
+    @SerialName("milestone_id") val milestoneId: String,
+    @SerialName("unlocked_at") val unlockedAt: String,
+)
+
+@Serializable
 internal data class RelapseEventDto(
     val id: String,
     @SerialName("user_id") val userId: String? = null,

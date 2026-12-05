@@ -21,7 +21,8 @@ data class SupabaseConfig(
         url.isNotBlank() &&
             publishableKey.isNotBlank() &&
             isValidUrl(url) &&
-            !looksLikeServiceRoleKey(publishableKey)
+            !looksLikeServiceRoleKey(publishableKey) &&
+            !looksLikeSecretKey(publishableKey)
     }
 
     val redirectUrl: String
@@ -52,5 +53,12 @@ data class SupabaseConfig(
             val json = Json.parseToJsonElement(decoded).jsonObject
             json["role"]?.jsonPrimitive?.content == "service_role"
         }.getOrDefault(false)
+
+        /**
+         * New-format secret keys (`sb_secret_...`) are server-only and bypass RLS. They must never
+         * be embedded in the APK, so reject them exactly like a legacy service-role JWT.
+         */
+        internal fun looksLikeSecretKey(key: String): Boolean =
+            key.trim().startsWith("sb_secret_", ignoreCase = true)
     }
 }

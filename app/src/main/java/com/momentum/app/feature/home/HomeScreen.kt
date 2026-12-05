@@ -1,6 +1,8 @@
 package com.momentum.app.feature.home
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,9 +37,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.momentum.app.core.design.AchievementBadge
 import com.momentum.app.core.design.LocalMomentumColors
+import com.momentum.app.core.design.LocalReduceMotion
 import com.momentum.app.core.design.LiveStreakTimer
+import com.momentum.app.core.design.MilestoneBadge
 import com.momentum.app.core.design.MomentumAvatar
 import com.momentum.app.core.design.MomentumCard
 import com.momentum.app.core.design.MomentumEyebrow
@@ -48,10 +52,9 @@ import com.momentum.app.core.design.ProgressBar
 import com.momentum.app.core.design.PulsingLiveDot
 import com.momentum.app.core.design.SyncStatusChip
 import com.momentum.app.core.time.TimeFormatters
-import com.momentum.app.domain.model.AchievementCatalog
-import com.momentum.app.domain.model.StreakHistory
+import com.momentum.app.domain.model.MilestoneCatalog
 import com.momentum.app.domain.model.UserProfile
-import com.momentum.app.domain.usecase.AchievementEngine
+import com.momentum.app.domain.usecase.MilestoneEngine
 import com.momentum.app.domain.usecase.StreakStatsCalculator
 import com.momentum.app.feature.app.AppUiState
 import java.time.Instant
@@ -76,10 +79,11 @@ fun HomeScreen(
     val stats = remember(state.history, now) {
         StreakStatsCalculator.calculate(state.history, now)
     }
-    val evaluation = remember(state.history, active?.id, now.minusSeconds(now.epochSecond % 60)) {
-        AchievementEngine.evaluate(state.history, now)
+    val evaluation = remember(state.history, state.milestoneUnlocks, now) {
+        MilestoneEngine.evaluate(state.history, now, state.milestoneUnlocks)
     }
-    val nextMilestone = evaluation.nextMilestone
+    val currentRank = evaluation.currentRank
+    val nextRank = currentRank.nextMilestone
     val greeting = greetingFor(profile)
     val dailyNote = remember(now.atZone(zone).dayOfYear) { dailyNotes[now.atZone(zone).dayOfYear % dailyNotes.size] }
 
@@ -208,8 +212,8 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f),
                         )
                         StreakPill(
-                            label = "Next",
-                            value = nextMilestone?.definition?.name?.take(14) ?: "—",
+                            label = "Rank",
+                            value = currentRank.definition?.displayName ?: "Unranked",
                             tint = colors.achievementGold,
                             modifier = Modifier.weight(1f),
                         )
@@ -223,52 +227,68 @@ fun HomeScreen(
                 }
             }
 
-            if (nextMilestone != null) {
-                item {
-                    MomentumCard(
-                        onClick = onOpenAchievements,
-                        contentPadding = PaddingValues(18.dp),
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AchievementBadge(
-                                definition = nextMilestone.definition,
-                                unlocked = false,
-                                progress = nextMilestone.progress,
-                                modifier = Modifier.size(58.dp),
+            item {
+                val rankDefinition = currentRank.definition ?: MilestoneCatalog.all.first()
+                val rankAccent = androidx.compose.ui.graphics.Color(rankDefinition.accentArgb)
+                val reduceMotion = LocalReduceMotion.current
+                val animatedProgress by animateFloatAsState(
+                    targetValue = currentRank.progress,
+                    animationSpec = tween(durationMillis = if (reduceMotion) 0 else 650),
+                    label = "homeRankProgress",
+                )
+                MomentumCard(
+                    onClick = onOpenAchievements,
+                    accentGlow = true,
+                    contentPadding = PaddingValues(18.dp),
+                    modifier = Modifier.testTag("home.current-rank"),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MilestoneBadge(
+                            definition = rankDefinition,
+                            unlocked = currentRank.definition != null,
+                            progress = currentRank.progress,
+                            modifier = Modifier.size(62.dp),
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "CURRENT RANK",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    letterSpacing = 1.2.sp,
+                                ),
+                                color = rankAccent,
                             )
-                            Spacer(Modifier.width(14.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    "NEXT MILESTONE",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 8.5.sp,
-                                        letterSpacing = 1.2.sp,
-                                    ),
-                                    color = colors.textMuted,
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    nextMilestone.definition.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = colors.textPrimary,
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "${TimeFormatters.remainingNarrative(nextMilestone.remaining)} to go",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.textSecondary,
-                                )
-                            }
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "Open achievements",
-                                tint = colors.textMuted,
-                                modifier = Modifier.size(18.dp),
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = currentRank.definition?.displayName ?: "First rank ahead",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.textPrimary,
+                                modifier = Modifier.testTag("home.rank-name"),
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = when {
+                                    currentRank.definition == null ->
+                                        "LEVEL 1 unlocks after 1 completed day"
+                                    currentRank.isFinal ->
+                                        "${currentRank.completedDays} completed days · highest rank reached"
+                                    else ->
+                                        "${currentRank.completedDays} completed days · ${nextRank?.displayName} in ${currentRank.remainingWholeDays} ${if (currentRank.remainingWholeDays == 1L) "day" else "days"}"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary,
                             )
                         }
-                        Spacer(Modifier.height(14.dp))
-                        ProgressBar(progress = nextMilestone.progress, color = colors.achievementGold)
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = "Open ranks",
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
+                    Spacer(Modifier.height(14.dp))
+                    ProgressBar(progress = animatedProgress, color = rankAccent)
                 }
             }
         } else {
@@ -338,9 +358,9 @@ fun HomeScreen(
                         accent = colors.achievementGold,
                     )
                     MomentumStatTile(
-                        label = "Milestones",
+                        label = "Ranks",
                         value = "${evaluation.unlockedCount}",
-                        caption = "of ${AchievementCatalog.all.size}",
+                        caption = "of ${MilestoneCatalog.all.size}",
                         modifier = Modifier.weight(1f),
                         accent = colors.achievementViolet,
                     )
